@@ -37,7 +37,9 @@ final class Hooks {
         }
         int inserts = hook(api, cl, "androidx.room.EntityInsertionAdapter", true);
         int updates = hook(api, cl, "androidx.room.EntityDeletionOrUpdateAdapter", false);
-        Log.i(TAG, "installed: insert-hooks=" + inserts + " update-hooks=" + updates);
+        int dao = traceDao(api, cl);
+        Log.i(TAG, "installed: insert-hooks=" + inserts + " update-hooks=" + updates
+                + " dao-trace=" + dao);
     }
 
     private static int hook(XposedModule api, ClassLoader cl, String className, boolean remember) {
@@ -74,6 +76,35 @@ final class Hooks {
         return n;
     }
 
+    /** Temporary: log every DAO entry so one recall shows which statement is used. */
+    private static int traceDao(XposedModule api, ClassLoader cl) {
+        Class<?> dao;
+        try {
+            dao = Class.forName("com.xingin.chatbase.db.dao.h", false, cl);
+        } catch (Throwable t) {
+            Log.w(TAG, "dao class not found");
+            return 0;
+        }
+        int n = 0;
+        for (Method m : dao.getDeclaredMethods()) {
+            if (m.getName().startsWith("<")) continue;
+            final String tag = m.getName() + "/" + m.getParameterCount();
+            try {
+                api.hook(m)
+                        .setPriority(XposedInterface.PRIORITY_LOWEST)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .setId("xhs-antirecall.dao." + tag)
+                        .intercept(chain -> {
+                            Log.i(TAG, "DAO " + tag);
+                            return chain.proceed();
+                        });
+                n++;
+            } catch (Throwable ignored) {
+            }
+        }
+        return n;
+    }
+
     private static void handle(Object arg, boolean remember) {
         if (arg instanceof Iterable<?> it) {
             for (Object o : it) {
@@ -84,21 +115,24 @@ final class Hooks {
         one(arg, remember);
     }
 
+    private static int sSeen;
+
     private static void one(Object bean, boolean remember) {
         if (!Msg.isBean(bean)) return;
+        if (sSeen < 40) {
+            sSeen++;
+            Log.i(TAG, (remember ? "bean.insert " : "bean.update ") + dump(bean));
+        }
         if (remember) {
             Msg.remember(bean);
             return;
         }
-        if (Msg.revoked(bean)) {
-            Msg.repair(bean);
-        }
+        Msg.repair(bean);
     }
 
     /** Diagnostic helper kept for the first test round. */
     static String dump(Object bean) {
-        return "key=" + Msg.key(bean) + " revoked=" + Msg.revoked(bean)
-                + " content=" + Msg.content(bean);
+        return "key=" + Msg.key(bean) + " content=" + Msg.content(bean);
     }
 
     static List<String> none() {

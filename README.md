@@ -3,6 +3,7 @@
 LSPosed 模块（libxposed API 102），作用域只有小红书（`com.xingin.xhs`）。私信被对方撤回后，原始消息保留在会话里，不变成「XX撤回了一条消息」。
 
 - 适配目标：**小红书 9.57.2（versionCode 9572902）**
+- 实测：自己撤回已拦截（数据库层还原 `content` 与 `content_type`），消息保留在原会话
 - 其他版本：模块按字段名与 Room 适配器定位，不写死混淆方法名；定位不到时只会「装上了但不起作用」，不会乱拦
 
 ## 实现方式
@@ -13,9 +14,11 @@ LSPosed 模块（libxposed API 102），作用域只有小红书（`com.xingin.x
 
 | 层 | 目标 | 动作 |
 | --- | --- | --- |
-| 插入 | `androidx.room.EntityInsertionAdapter` | 记下 `uuid/id -> 原始 content` |
-| 更新 | `androidx.room.EntityDeletionOrUpdateAdapter` | 发现 `revoked=true` 时，把 `content` 换回缓存原文、`revoked` 翻回 `false`，再落库 |
-| 实体判定 | `com.xingin.chatbase.bean.MessageBean` | 只处理这个实体，其他 Room 表不受影响 |
+| 插入 | `androidx.room.EntityInsertionAdapter` | 记下 `uuid -> 原始 content + content_type` |
+| 更新 | `androidx.room.EntityDeletionOrUpdateAdapter` | 发现 content 被改成撤回文案时，把 `content` 与 `content_type` 一起换回缓存值再落库 |
+| 实体判定 | Room 实体（9.57.2 为 `ky4.m`） | 通过 DAO 单参数方法的字段名自动识别，不写死混淆类名 |
+
+关键细节：**撤回不只是改 content**，还会把 `content_type` 从 `1`（文本）改成 `10`（撤回）。只还原正文会让渲染器按撤回类型处理、消息直接不显示——必须两个字段一起还原。
 
 选择 Room 层而不是 `h.U(MessageBean)` 这类 DAO 方法，是因为 DAO 类名和方法名每个版本都会变（9.57.2 里是 `com.xingin.chatbase.db.dao.h` 的 `U(Lky4/m;)V`），而 `androidx.room` 的类名是稳定的。
 
@@ -56,8 +59,8 @@ adb logcat -s XhsAntiRecall:*
 ```
 
 - `installed: insert-hooks=N update-hooks=M` —— hook 装上了
-- `revoke undone key=... restored=...` —— 成功拦下并还原
-- `revoke seen but no cached copy key=...` —— 撤回被识别，但本地没有缓存原文（多为冷启动后第一条即被撤回）
+- `recall overwrite undone key=... restored=... contentType 10->1` —— 成功拦下并还原
+- `recall overwrite but nothing cached key=...` —— 撤回被识别，但本地没有缓存原文（多为冷启动后第一条即被撤回）
 
 ## 限制
 
