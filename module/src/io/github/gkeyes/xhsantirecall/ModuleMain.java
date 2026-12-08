@@ -18,7 +18,7 @@ import java.lang.reflect.Method;
  */
 public final class ModuleMain extends XposedModule {
 
-    private static final String TAG = Msg.TAG;
+    private static final String TAG = Hooks.TAG;
     private static final String TARGET = "com.xingin.xhs";
 
     private volatile boolean mMainProcess;
