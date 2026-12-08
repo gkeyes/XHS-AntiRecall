@@ -123,11 +123,10 @@ final class Hooks {
             sSeen++;
             Log.i(TAG, (remember ? "bean.insert " : "bean.update ") + dump(bean));
         }
-        if (remember) {
-            Msg.remember(bean);
-            return;
-        }
-        Msg.repair(bean);
+        // Both paths are tried for repair: a chat re-open re-syncs from the server and writes
+        // the recalled row back through the INSERT (REPLACE) path, not only through update.
+        if (Msg.repair(bean)) return;
+        if (remember) Msg.remember(bean);
     }
 
     /** Diagnostic helper kept for the first test round. */
