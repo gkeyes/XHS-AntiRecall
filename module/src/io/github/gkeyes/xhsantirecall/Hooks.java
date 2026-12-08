@@ -39,13 +39,64 @@ final class Hooks {
         if (sInstalled) return;
         sInstalled = true;
         int n = installRevokeManager(api, cl);
-        Log.i(TAG, "installed: revoke-manager hooks=" + n);
+        int guard = installDaoGuard(api, cl);
+        Log.i(TAG, "installed: revoke-manager hooks=" + n + " dao-guard=" + guard);
     }
 
     /**
      * Single revoke: static void, 6 params, last is the revoke payload bean.
      * Revoke-all:  instance void, 3 params, middle is the batch bean.
      */
+
+    /**
+     * Blocks the server-sync overwrite: when a conversation is re-opened, the recall state comes
+     * back as an ordinary row write. If the local row is still intact, the write is skipped, so
+     * the preserved message stays in the chat.
+     */
+    private static int installDaoGuard(XposedModule api, ClassLoader cl) {
+        if (!RoomGuard.init(cl)) return 0;
+        int n = 0;
+        Class<?> daoClass = RoomGuard.dao();
+        if (daoClass == null) return 0;
+        for (Method m : daoClass.getDeclaredMethods()) {
+            Class<?>[] ps = m.getParameterTypes();
+            if (ps.length != 1) continue;
+            boolean single = RoomGuard.isEntityType(ps[0]);
+            boolean batch = java.util.List.class.isAssignableFrom(ps[0]);
+            if (!single && !batch) continue;
+            try {
+                api.hook(m)
+                        .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .setId("xhs-antirecall.dao." + m.getName())
+                        .intercept(chain -> {
+                            Object dao = chain.getThisObject();
+                            Object arg = chain.getArg(0);
+                            if (arg instanceof java.util.List<?> list) {
+                                java.util.List<Object> keep = new java.util.ArrayList<>(list.size());
+                                boolean changed = false;
+                                for (Object o : list) {
+                                    if (RoomGuard.shouldSkip(dao, o)) {
+                                        changed = true;
+                                    } else {
+                                        keep.add(o);
+                                    }
+                                }
+                                if (changed) return chain.proceed(new Object[]{keep});
+                                return chain.proceed();
+                            }
+                            if (RoomGuard.shouldSkip(dao, arg)) return null;
+                            return chain.proceed();
+                        });
+                n++;
+            } catch (Throwable t) {
+                Log.w(TAG, "dao hook failed: " + m, t);
+            }
+        }
+        Log.i(TAG, "dao guard hooks=" + n);
+        return n;
+    }
+
     private static int installRevokeManager(XposedModule api, ClassLoader cl) {
         Class<?> cls = null;
         for (String name : MANAGER_CANDIDATES) {
