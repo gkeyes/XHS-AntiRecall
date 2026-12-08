@@ -1,0 +1,66 @@
+# 小红书防撤回（XHS Anti-Recall）
+
+LSPosed 模块（libxposed API 102），作用域只有小红书（`com.xingin.xhs`）。私信被对方撤回后，原始消息保留在会话里，不变成「XX撤回了一条消息」。
+
+- 适配目标：**小红书 9.57.2（versionCode 9572902）**
+- 其他版本：模块按字段名与 Room 适配器定位，不写死混淆方法名；定位不到时只会「装上了但不起作用」，不会乱拦
+
+## 实现方式
+
+小红书的聊天层与微信不同：**模型类没有混淆**，`com.xingin.chatbase.bean.MessageBean` 里 `content`、`revoked`、`uuid`、`storeId` 都是原名，撤回就是把整条消息以 `revoked=true` + 替换后的文案重新写进 Room 数据库。
+
+模块因此不 hook 业务方法，而是 hook **Room 的持久化原语**：
+
+| 层 | 目标 | 动作 |
+| --- | --- | --- |
+| 插入 | `androidx.room.EntityInsertionAdapter` | 记下 `uuid/id -> 原始 content` |
+| 更新 | `androidx.room.EntityDeletionOrUpdateAdapter` | 发现 `revoked=true` 时，把 `content` 换回缓存原文、`revoked` 翻回 `false`，再落库 |
+| 实体判定 | `com.xingin.chatbase.bean.MessageBean` | 只处理这个实体，其他 Room 表不受影响 |
+
+选择 Room 层而不是 `h.U(MessageBean)` 这类 DAO 方法，是因为 DAO 类名和方法名每个版本都会变（9.57.2 里是 `com.xingin.chatbase.db.dao.h` 的 `U(Lky4/m;)V`），而 `androidx.room` 的类名是稳定的。
+
+## 已确认的静态事实（9.57.2）
+
+- `MessageBean`：`revoked:Z`、`content:String`、`translatedContent`、`storeId:I`、`uuid`、`senderId`、`receiverId`、`messageOperationStatus`
+- 撤回详情：`MsgRevokeBaseBean`（`revokeUserName`、`revokeUserRole`、`revoke_all_last_store_id`、`revoke_all_user_id`）
+- UI：`MsgUIData.managerRevokeInfo`、`RefMsgUiData.isRevoke`；`ChatTextViewHolder.D0(...)` 渲染气泡、`ChatHintViewHolder` 渲染「撤回了1条群成员消息」
+- DAO：`com.xingin.chatbase.db.dao.h` → `U(m)` 整条更新、`C(m)` 插入、`h(m)` 删除；`d0(String,String,int,boolean)` 走 `UpdateMsgRevokedAll`
+- 服务：`MsgServices.revokeMessage(...)`、`revokeMessageAll(...)`、枚举 `LOCAL_REVOKE`
+- 另一套 IM：商家客服 `com.xingin.trade_bcim`（`n4c.b` = `XYBCIMDownEventRouter`，`MESSAGE_RECALL` / `RECALL_WITH_CONTENT` 事件）—— 与私信不是同一条链
+
+详见 [9.57.2 撤回链路分析](docs/xhs-9.57.2-analysis.md)。
+
+## 构建
+
+无 Gradle，一条脚本出包：
+
+```bash
+export ANDROID_JAR=$ANDROID_HOME/platforms/android-29/android.jar
+export R8_JAR=$ANDROID_HOME/build-tools/35.0.0/lib/r8.jar
+export KEYSTORE=/path/to/release.jks KS_PASS=... KEY_ALIAS=...
+bash module/build.sh
+```
+
+`module/libs/libxposed-api-102.jar` 是官方 API stub（Apache-2.0），仅编译期使用。
+
+## 使用与验证
+
+1. LSPosed 中启用，作用域只选小红书
+2. 强行停止小红书再打开
+3. 让对方撤回一条私信，观察消息是否保留
+
+日志标签 `XhsAntiRecall`：
+
+```
+adb logcat -s XhsAntiRecall:*
+```
+
+- `installed: insert-hooks=N update-hooks=M` —— hook 装上了
+- `revoke undone key=... restored=...` —— 成功拦下并还原
+- `revoke seen but no cached copy key=...` —— 撤回被识别，但本地没有缓存原文（多为冷启动后第一条即被撤回）
+
+## 限制
+
+- 只在本地生效：服务端该消息仍被标记撤回，换设备或清数据后无法恢复
+- 冷启动前未缓存的消息，撤回时只能保留「不上报撤销」而无法还原原文
+- 版本升级后 `MessageBean` 字段若被改名，需要重新适配
